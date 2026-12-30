@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AltyazıTR – Videona Türkçe altyazı</title>
+<style>
+:root{--bg:#0f1117;--card:#181b24;--line:#2a2f3d;--tx:#eef0f6;--mu:#9aa1b5;--ac:#ffcc33}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 14px 48px}
+h1{font-size:22px;margin:4px 0}h1 span{color:var(--ac)}h2{font-size:15px;margin:0 0 10px}
+p{color:var(--mu);margin:4px 0 12px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:12px 0}
+label{display:block;color:var(--mu);font-size:13px;margin:10px 0 4px}
+select,input,textarea,button{font:inherit;color:var(--tx);background:#10131b;border:1px solid var(--line);border-radius:10px;padding:9px 10px;width:100%}
+button{cursor:pointer;font-weight:600;margin-top:10px}
+button.primary{background:var(--ac);border-color:var(--ac);color:#181300}
+button:disabled{opacity:.4;cursor:default}
+video{width:100%;max-height:60vh;background:#000;border-radius:12px;display:block}
+.stage{position:relative}
+#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+progress{width:100%;height:8px;accent-color:var(--ac);margin-top:10px}
+#dock{position:sticky;bottom:0;background:var(--bg);padding:8px 2px}
+#status{font-size:13px;color:var(--mu);margin-top:4px;word-break:break-word}
+.cue{border-top:1px solid var(--line);padding:8px 0}
+.cue .t{display:flex;gap:6px}.cue .t input{font-size:12px;padding:4px 6px}
+.cue textarea{margin-top:6px;resize:vertical}
+#cues{max-height:420px;overflow:auto}
+.row{display:flex;gap:8px}.row>*{flex:1}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Altyazı<span>TR</span></h1>
+<p>Ücretsiz, üyeliksiz. Videon cihazından dışarı çıkmaz.</p>
+
+<section>
+  <h2>1. Video seç</h2>
+  <input type="file" id="file" accept="video/*">
+  <div class="stage" id="stage" hidden>
+    <video id="video" controls playsinline controlslist="nofullscreen"></video>
+    <canvas id="overlay"></canvas>
+  </div>
+</section>
+
+<section>
+  <h2>2. Altyazı oluştur</h2>
+  <label for="lang">Videoda konuşulan dil</label>
+  <select id="lang">
+    <option value="en">İngilizce</option><option value="tr">Türkçe (çeviri yok)</option>
+    <option value="de">Almanca</option><option value="fr">Fransızca</option><option value="es">İspanyolca</option>
+    <option value="it">İtalyanca</option><option value="pt">Portekizce</option><option value="ru">Rusça</option>
+    <option value="ar">Arapça</option><option value="fa">Farsça</option><option value="az">Azerice</option>
+    <option value="ja">Japonca</option><option value="ko">Korece</option><option value="zh">Çince</option><option value="hi">Hintçe</option>
+  </select>
+  <label for="model">Konuşma tanıma kalitesi</label>
+  <select id="model">
+    <option value="Xenova/whisper-base">Hızlı (telefon / zayıf bilgisayar)</option>
+    <option value="Xenova/whisper-small">Daha doğru (bilgisayar)</option>
+  </select>
+  <button class="primary" id="make" disabled>Türkçe altyazı oluştur</button>
+  <label for="srt">veya hazır Türkçe SRT/VTT yükle</label>
+  <input type="file" id="srt" accept=".srt,.vtt">
+</section>
+
+<section id="editor" hidden>
+  <h2>3. Kontrol et ve düzelt</h2>
+  <div id="cues"></div>
+</section>
+
+<section id="export" hidden>
+  <h2>4. İndir</h2>
+  <label for="size">Yazı boyutu</label>
+  <input type="range" id="size" min="3" max="9" step="0.5" value="5">
+  <label for="pos">Konum</label>
+  <select id="pos"><option value="bottom">Altta</option><option value="top">Üstte</option></select>
+  <div class="row"><button id="dlsrt">SRT indir</button><button id="dlvtt">VTT indir</button></div>
+  <button class="primary" id="burn">Altyazıyı videoya göm</button>
+  <a id="result" hidden><button class="primary">⬇ Videoyu indir</button></a>
+</section>
+<div id="dock">
+  <progress id="bar" max="1" value="0" hidden></progress>
+  <div id="status" role="status">İlk kullanımda yapay zekâ modelleri indirilir; Wi-Fi önerilir.</div>
+</div>
+</main>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const video = $('video'), overlay = $('overlay');
+let file = null, cues = [], busy = false, resultUrl = null;
+
+const status = (msg, p) => {
+  $('status').textContent = msg;
+  $('bar').hidden = p === undefined;
+  if (p === undefined) return;
+  if (p === null) $('bar').removeAttribute('value'); else $('bar').value = p;
+};
+const setBusy = b => {
+  busy = b;
+  for (const id of ['file','srt','burn','model','lang']) $(id).disabled = b;
+  $('make').disabled = b || !file;
+};
+const reset = () => {
+  cues = []; $('cues').textContent = ''; $('editor').hidden = $('export').hidden = true; clearResult();
+};
+function clearResult(){ $('result').hidden = true; if (resultUrl) URL.revokeObjectURL(resultUrl); resultUrl = null; }
+
+$('file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  if (video.src) URL.revokeObjectURL(video.src);
+  file = f; reset(); $('srt').value = '';
+  video.src = URL.createObjectURL(f); $('stage').hidden = false; $('make').disabled = false;
+};
+
+video.onerror = () => status('Video açılamadı (' + (file?.type || 'bilinmeyen tür') + '). Bu biçim veya codec desteklenmiyor olabilir; H.264 + AAC bir MP4 dene.');
+video.onloadedmetadata = () => status(video.videoWidth ? 'Video yüklendi ✔' : 'Ses var ama görüntü açılamıyor (HEVC/H.265 olabilir). H.264 MP4 dene.');
+
+/* ---------- Yapay zekâ işçisi (arayüz donmasın diye ayrı iş parçacığı) ---------- */
+const workerCode = `
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.6';
+env.allowLocalModels = false;
+const say = (msg,p) => postMessage({type:'status',msg,p});
+const files = {};
+const progress_callback = i => {
+  if (i.status !== 'progress') return;
+  files[i.file] = [i.loaded, i.total];
+  const [a,b] = Object.values(files).reduce((s,x)=>[s[0]+x[0],s[1]+x[1]],[0,0]);
+  say('Model indiriliyor: ' + Math.round(a/1e6) + ' MB', b ? a/b : null);
+};
+async function load(task, model){
+  if (task === 'automatic-speech-recognition' && navigator.gpu && await navigator.gpu.requestAdapter()) {
+    try { return await pipeline(task, model, {device:'webgpu', dtype:{encoder_model:'fp32', decoder_model_merged:'q4'}, progress_callback}); }
+    catch (e) { console.warn('WebGPU olmadı, işlemciye geçiliyor', e); }
+  }
+  return pipeline(task, model, {device:'wasm', dtype:'q8', progress_callback});
+}
+onmessage = async ({data:{audio, lang, model}}) => {
+  try {
+    say('Konuşma tanıma modeli hazırlanıyor…', null);
+    const asr = await load('automatic-speech-recognition', model);
+    say('Konuşma yazıya dökülüyor… (uzun videoda sürebilir)', null);
+    const out = await asr(audio, {language:lang, task:'transcribe', return_timestamps:true, chunk_length_s:30, stride_length_s:5});
+    await asr.dispose();
+    const end = audio.length / 16000;
+    // Parçaları cümlelere birleştir: çeviri bağlamı korunur
+    const list = [];
+    let cur = null;
+    for (const c of out.chunks) {
+      const text = c.text.trim(); if (!text) continue;
+      const s = c.timestamp[0] ?? (cur ? cur.end : 0), e = c.timestamp[1] ?? Math.min(end, s + 4);
+      if (cur && (s - cur.end > 1 || e - cur.start > 10)) { list.push(cur); cur = null; }
+      if (!cur) cur = {start:s, end:e, text};
+      else { cur.text += ' ' + text; cur.end = e; }
+      if (/[.!?…。？！]$/.test(cur.text)) { list.push(cur); cur = null; }
+    }
+    if (cur) list.push(cur);
+    if (lang !== 'tr' && list.length) {
+      say('Çeviri modeli hazırlanıyor…', null);
+      const tr = await load('translation', 'Xenova/m2m100_418M');
+      for (let i = 0; i < list.length; i++) {
+        say('Türkçeye çevriliyor: ' + (i+1) + '/' + list.length, (i+1)/list.length);
+        const r = await tr(list[i].text, {src_lang:lang, tgt_lang:'tr'});
+        list[i].text = r[0].translation_text.trim();
+      }
+      await tr.dispose();
+    }
+    postMessage({type:'done', list});
+  } catch (e) { postMessage({type:'error', msg:String(e && e.message || e)}); }
+};`;
+
+async function getAudio(f){
+  const ctx = new AudioContext({sampleRate:16000});
+  try {
+    const buf = await ctx.decodeAudioData(await f.arrayBuffer());
+    const out = new Float32Array(buf.length);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const d = buf.getChannelData(c);
+      for (let i = 0; i < d.length; i++) out[i] += d[i] / buf.numberOfChannels;
+    }
+    return out;
+  } catch { throw new Error('Videonun sesi okunamadı. Sesli bir MP4 (H.264 + AAC) dene.'); }
+  finally { ctx.close(); }
+}
+
+// Uzun cümleyi okunabilir parçalara böl (süre, harf sayısına göre paylaştırılır)
+function splitCue(c, max = 80){
+  const parts = [''];
+  for (const w of c.text.split(/\s+/)) {
+    const last = parts[parts.length-1];
+    if (last && (last + ' ' + w).length > max) parts.push(w);
+    else parts[parts.length-1] = last ? last + ' ' + w : w;
+  }
+  const total = parts.join('').length; let t = c.start;
+  return parts.map(text => { const d = (c.end - c.start) * text.length / total; const r = {start:t, end:t+d, text}; t += d; return r; });
+}
+
+$('make').onclick = async () => {
+  if (cues.length && !confirm('Mevcut altyazılar silinsin mi?')) return;
+  reset(); setBusy(true);
+  let worker, url;
+  try {
+    status('Videonun sesi ayrıştırılıyor…', null);
+    const audio = await getAudio(file);
+    url = URL.createObjectURL(new Blob([workerCode], {type:'text/javascript'}));
+    worker = new Worker(url, {type:'module'});
+    const list = await new Promise((res, rej) => {
+      worker.onerror = () => rej(new Error('Yapay zekâ kütüphanesi yüklenemedi. İnternetini kontrol et.'));
+      worker.onmessage = ({data}) => data.type === 'status' ? status(data.msg, data.p)
+        : data.type === 'done' ? res(data.list) : rej(new Error(data.msg));
+      worker.postMessage({audio, lang:$('lang').value, model:$('model').value}, [audio.buffer]);
+    });
+    if (!list.length) throw new Error('Videoda konuşma bulunamadı.');
+    cues = list.flatMap(c => splitCue(c)); showEditor();
+    status('Hazır ✔ Aşağıdan kontrol et, sonra indir.');
+  } catch (e) { status('Hata: ' + e.message); }
+  finally { worker?.terminate(); if (url) URL.revokeObjectURL(url); setBusy(false); }
+};
+
+/* ---------- Düzenleyici ve SRT/VTT ---------- */
+const stamp = (s, sep = ',') => {
+  const ms = Math.max(0, Math.round(s*1000)), p = (n,l=2) => String(n).padStart(l,'0');
+  return `${p(Math.floor(ms/3600000))}:${p(Math.floor(ms/60000)%60)}:${p(Math.floor(ms/1000)%60)}${sep}${p(ms%1000,3)}`;
+};
+const seconds = t => t.trim().replace(',','.').split(':').reduce((a,v) => a*60 + Number(v), 0);
+const clean = t => t.replace(/\n\s*\n+/g,'\n').trim();
+
+function showEditor(){
+  const box = $('cues'); box.textContent = '';
+  cues.forEach(c => {
+    const d = document.createElement('div'); d.className = 'cue';
+    d.innerHTML = '<div class="t"><input aria-label="Başlangıç"><input aria-label="Bitiş"></div><textarea rows="2" aria-label="Altyazı metni"></textarea>';
+    const [a,b] = d.querySelectorAll('input'), ta = d.querySelector('textarea');
+    a.value = stamp(c.start); b.value = stamp(c.end); ta.value = c.text;
+    for (const [el,key] of [[a,'start'],[b,'end']]) el.onchange = () => {
+      const v = seconds(el.value); if (Number.isFinite(v)) c[key] = v; el.value = stamp(c[key]); clearResult();
+    };
+    ta.oninput = () => { c.text = ta.value; clearResult(); };
+    ta.onfocus = () => { video.currentTime = c.start + .01; };
+    box.append(d);
+  });
+  $('editor').hidden = $('export').hidden = false;
+}
+
+$('srt').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const list = [];
+  for (const block of (await f.text()).replace(/\r/g,'').split(/\n\s*\n/)) {
+    const lines = block.split('\n'), i = lines.findIndex(l => l.includes('-->'));
+    if (i < 0) continue;
+    const [a,b] = lines[i].split('-->');
+    const c = {start:seconds(a), end:seconds(b.trim().split(/\s+/)[0]), text:lines.slice(i+1).join('\n').replace(/<[^>]+>/g,'').trim()};
+    if (c.text && Number.isFinite(c.start) && Number.isFinite(c.end)) list.push(c);
+  }
+  if (!list.length) return status('Dosyada altyazı bulunamadı (UTF-8 SRT/VTT olmalı).');
+  clearResult(); cues = list; showEditor(); status(list.length + ' satır yüklendi ✔');
+};
+
+const toSrt = () => cues.map((c,i) => `${i+1}\n${stamp(c.start)} --> ${stamp(c.end)}\n${clean(c.text)}\n`).join('\n');
+const toVtt = () => 'WEBVTT\n\n' + cues.map(c => `${stamp(c.start,'.')} --> ${stamp(c.end,'.')}\n${clean(c.text)}\n`).join('\n');
+const baseName = () => file ? file.name.replace(/\.[^.]+$/,'') : 'altyazi';
+function save(text, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type:'text/plain;charset=utf-8'}));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('dlsrt').onclick = () => save(toSrt(), baseName() + '.tr.srt');
+$('dlvtt').onclick = () => save(toVtt(), baseName() + '.tr.vtt');
+
+/* ---------- Çizim: önizleme ve gömme aynı fonksiyonu kullanır ---------- */
+function drawSub(ctx, w, h, t){
+  const c = cues.find(c => t >= c.start && t < c.end); if (!c) return;
+  const fs = Math.round(Math.min(w,h) * $('size').value / 100);
+  ctx.font = `600 ${fs}px system-ui, Arial, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const lines = [];
+  for (const part of clean(c.text).split('\n')) {
+    let line = '';
+    for (const word of part.split(/\s+/)) {
+      const next = line ? line + ' ' + word : word;
+      if (line && ctx.measureText(next).width > w*.9) { lines.push(line); line = word; } else line = next;
+    }
+    if (line) lines.push(line);
+  }
+  const lh = fs*1.3; let y = $('pos').value === 'top' ? h*.06 : h*.94 - lines.length*lh;
+  for (const line of lines) {
+    const tw = ctx.measureText(line).width + fs*.6;
+    ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect((w-tw)/2, y, tw, lh);
+    ctx.fillStyle = '#fff'; ctx.fillText(line, w/2, y + lh/2, w*.96);
+    y += lh;
+  }
+}
+(function preview(){
+  const w = video.videoWidth, h = video.videoHeight;
+  if (w) {
+    if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
+    // canvas, video ile aynı biçimde sığdırılır
+    overlay.style.objectFit = 'contain';
+    const ctx = overlay.getContext('2d'); ctx.clearRect(0,0,w,h); drawSub(ctx, w, h, video.currentTime);
+  }
+  requestAnimationFrame(preview);
+})();
+$('size').oninput = $('pos').onchange = clearResult;
+
+/* ---------- Altyazıyı videoya göm (Mediabunny + WebCodecs) ---------- */
+async function render(M, kind){
+  const input = new M.Input({source:new M.BlobSource(file), formats:M.ALL_FORMATS});
+  const output = new M.Output({format: kind === 'mp4' ? new M.Mp4OutputFormat() : new M.WebMOutputFormat(), target:new M.BufferTarget()});
+  let canvas, ctx;
+  const conv = await M.Conversion.init({ input, output, showWarnings:false, video:{
+    forceTranscode:true, allowTransformationMetadata:false,
+    process: s => {
+      if (!canvas) { canvas = new OffscreenCanvas(s.displayWidth, s.displayHeight); ctx = canvas.getContext('2d'); }
+      s.draw(ctx, 0, 0, canvas.width, canvas.height);
+      drawSub(ctx, canvas.width, canvas.height, s.timestamp);
+      return canvas;
+    }
+  }});
+  const lost = conv.discardedTracks.filter(d => d.track.type === 'video' || d.track.type === 'audio');
+  if (!conv.isValid || lost.length) throw new Error('Bu biçim tarayıcıda işlenemiyor: ' + lost.map(d => d.track.type + ' – ' + d.reason).join(', '));
+  conv.onProgress = p => status('Video hazırlanıyor: %' + Math.round(p*100), p);
+  await conv.execute();
+  return new Blob([output.target.buffer], {type:'video/' + kind});
+}
+
+$('burn').onclick = async () => {
+  if (!file) return status('Önce videoyu seç.');
+  if (!('VideoEncoder' in window)) return status('Bu tarayıcı video gömmeyi desteklemiyor. Güncel Chrome/Edge kullan veya SRT indir.');
+  clearResult(); setBusy(true); video.pause(); $('cues').inert = true; $('size').disabled = $('pos').disabled = true;
+  try {
+    status('Video hazırlanıyor…', null);
+    const M = await import('https://cdn.jsdelivr.net/npm/mediabunny@1.66.8/+esm');
+    let blob, kind = 'mp4';
+    try { blob = await render(M, kind); }
+    catch (e) { console.warn(e); kind = 'webm'; blob = await render(M, kind); }
+    resultUrl = URL.createObjectURL(blob);
+    $('result').href = resultUrl; $('result').download = baseName() + '.altyazili.' + kind; $('result').hidden = false;
+    status('Video hazır ✔ (' + Math.round(blob.size/1e6) + ' MB)');
+  } catch (e) { status('Hata: ' + e.message + ' — SRT indirmeyi kullanabilirsin.'); }
+  finally { setBusy(false); $('cues').inert = false; $('size').disabled = $('pos').disabled = false; }
+};
+</script>
+</body>
+</html>
